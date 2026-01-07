@@ -1,9 +1,7 @@
 const tls = require('tls');
 const fs = require('fs');
 const path = require('path');
-const {
-    runTLSClient
-} = require("../index")
+const { runTLSClient } = require("../index");
 
 /**
  * Configuration for the TLS Client
@@ -11,38 +9,39 @@ const {
 const TLSClientConfig = {
     host: '127.0.0.1',
     port: 8000,
-    // Client Identity
     key: fs.readFileSync(path.join(process.cwd(), 'certs/client.key')),
     cert: fs.readFileSync(path.join(process.cwd(), 'certs/client.crt')),
-    // // Trust Store (to verify server)
     ca: fs.readFileSync(path.join(process.cwd(), 'certs/ca.crt'))
 };
 
 /**
  * User-provided lifecycle callbacks for the client
+ * Every available event is handled here.
  */
 const TLSClientCallbacks = {
     onConnect: (socket) => {
-        console.log(`[Client] Connected securely to ${TLSClientConfig.host}:${TLSClientConfig.port}`);
-        console.log(`[Client] Cipher: ${socket.getCipher().name} ${socket.getCipher().version}`);
-        
-        // Send initial heartbeat or message
-        socket.write('Hello from the TLS Client!');
+        console.log(`[Client] Handshake successful with ${TLSClientConfig.host}`);
+        socket.write('CLIENT_INIT_OK');
+    },
+    onUnauthorized: (error) => {
+        console.error(`[Client] Mutual TLS Authentication failed: ${error}`);
     },
     onData: (data) => {
-        console.log(`[Client] Received from server: ${data.toString()}`);
+        console.log(`[Client] Message from server: ${data}`);
     },
     onError: (error) => {
-        console.error(`[Client] Connection error: ${error.message}`);
+        console.error(`[Client] Network error: ${error.message}`);
+    },
+    onTimeout: () => {
+        console.warn('[Client] Connection timed out.');
     },
     onEnd: () => {
-        console.log('[Client] Server terminated the connection.');
+        console.log('[Client] Server sent FIN packet.');
     },
     onClose: (hadError) => {
-        console.log(`[Client] Connection closed. (Error: ${hadError})`);
+        console.log(`[Client] Socket closed. Transmission error: ${hadError}`);
     }
 };
 
-// Execute the client
-// Run the implementation
+// Start the client with the full suite of callbacks
 let client = runTLSClient(TLSClientConfig, TLSClientCallbacks);

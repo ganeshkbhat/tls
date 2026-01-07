@@ -1,9 +1,5 @@
 const tls = require('tls');
-const fs = require('fs');
 
-/**
- * Function to initialize and run the TLS Server
- */
 function runTLSServer(config, callbacks) {
     const options = {
         key: config.key,
@@ -13,58 +9,83 @@ function runTLSServer(config, callbacks) {
         rejectUnauthorized: config.rejectUnauthorized
     };
 
-    // Create the server instance
-    const server = tls.createServer(options, (socket) => {
-        // This is the 'secureConnection' listener
-        callbacks.onConnection(socket);
+    // 1. Create instance WITHOUT a callback to handle it manually via listeners
+    const server = tls.createServer(options);
+
+    // 2. ATTACH ALL LISTENERS IMMEDIATELY
+    server.on('secureConnection', (socket) => {
+        if (socket.authorized) {
+            if (callbacks.onSecureConnection) callbacks.onSecureConnection(socket);
+        } else {
+            // Detailed callback for failed auth
+            if (callbacks.onUnauthorizedConnection) {
+                callbacks.onUnauthorizedConnection(socket, socket.authorizationError);
+            }
+        }
     });
 
-    // Attach lifecycle listeners
-    server.on('listening', callbacks.onListening);
-    server.on('error', callbacks.onError);
-    server.on('close', callbacks.onClose);
+    server.on('connection', (rawSocket) => {
+        if (callbacks.onRawConnection) callbacks.onRawConnection(rawSocket);
+    });
 
-    // Start the server
+    server.on('listening', () => {
+        if (callbacks.onListening) callbacks.onListening();
+    });
+
+    server.on('error', (err) => {
+        if (callbacks.onError) callbacks.onError(err);
+    });
+
+    server.on('close', () => {
+        if (callbacks.onClose) callbacks.onClose();
+    });
+
+    // 3. START NETWORK ACTION LAST
     server.listen(config.port, config.host);
 
     return server;
 }
 
-
-/**
- * Main function to run the client
- */
 function runTLSClient(config, callbacks) {
     const options = {
         key: config.key,
         cert: config.cert,
         ca: config.ca,
-        rejectUnauthorized: true // Ensures server cert is valid against CA
+        rejectUnauthorized: true 
     };
 
-    const socket = tls.connect(config.port, config.host, options, () => {
-        // Check if the server's certificate was authorized by our CA
-        if (socket.authorized) {
-            callbacks.onConnect(socket);
-        } else {
-            console.error(`[Client] Authorization Failed: ${socket.authorizationError}`);
-            socket.end();
-        }
-    });
+    // Use the low-level connect so we can bind listeners before the handshake completes
+    const socket = tls.connect(config.port, config.host, options);
 
     socket.setEncoding('utf8');
 
-    // Attach listeners
-    socket.on('data', callbacks.onData);
-    socket.on('error', callbacks.onError);
-    socket.on('end', callbacks.onEnd);
-    socket.on('close', callbacks.onClose);
+    // Attach listeners BEFORE the 'secureConnect' event can fire
+    socket.on('secureConnect', () => {
+        if (socket.authorized) {
+            if (callbacks.onConnect) callbacks.onConnect(socket);
+        } else {
+            if (callbacks.onUnauthorized) callbacks.onUnauthorized(socket.authorizationError);
+            socket.destroy();
+        }
+    });
+
+    socket.on('data', (data) => {
+        if (callbacks.onData) callbacks.onData(data);
+    });
+
+    socket.on('error', (err) => {
+        if (callbacks.onError) callbacks.onError(err);
+    });
+
+    socket.on('end', () => {
+        if (callbacks.onEnd) callbacks.onEnd();
+    });
+
+    socket.on('close', (hadError) => {
+        if (callbacks.onClose) callbacks.onClose(hadError);
+    });
 
     return socket;
 }
 
-module.exports = {
-    runTLSServer,
-    runTLSClient
-}
-
+module.exports = { runTLSServer, runTLSClient };
