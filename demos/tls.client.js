@@ -16,7 +16,7 @@ const TLSClientConfig = {
 
 /**
  * User-provided lifecycle callbacks for the client
- * Every available event is handled here.
+ * Every available event in index.js is handled here.
  */
 const TLSClientCallbacks = {
     onConnect: (socket) => {
@@ -28,6 +28,7 @@ const TLSClientCallbacks = {
     },
     onData: (data) => {
         console.log(`[Client] Message from server: ${data}`);
+        // Note: Logic here assumes the client should respond or log receipt
     },
     onError: (error) => {
         console.error(`[Client] Network error: ${error.message}`);
@@ -45,3 +46,8 @@ const TLSClientCallbacks = {
 
 // Start the client with the full suite of callbacks
 let client = runTLSClient(TLSClientConfig, TLSClientCallbacks);
+
+// Optional: You can also interact with the returned socket directly
+client.on('timeout', () => {
+    TLSClientCallbacks.onTimeout();
+});

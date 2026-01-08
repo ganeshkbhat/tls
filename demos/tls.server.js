@@ -21,6 +21,15 @@ const TLSServerCallbacks = {
     },
     onSecureConnection: (socket) => {
         console.log('[TLS] Handshake complete. Secure channel established.');
+        socket.write('WELCOME_TO_SECURE_SERVER');
+        
+        // Handle data per individual socket connection
+        socket.on('data', (data) => {
+            console.log(`[Server] Received: ${data}`);
+        });
+    },
+    onUnauthorizedConnection: (socket, error) => {
+        console.warn(`[Server] Unauthorized connection attempt blocked: ${error}`);
     },
     onError: (err) => {
         console.error(`[Server] Error: ${err.message}`);
