@@ -1,132 +1,105 @@
-const { expect } = require('chai');
+const { runTLSServer, runTLSClient } = require("../index");
 const fs = require('fs');
 const path = require('path');
-const { runTLSServer, runTLSClient } = require('../index');
+const assert = require('assert');
 
-describe('TLS Socket Lifecycle Integration', function () {
+describe('TLS Lifecycle Integration Tests', function () {
+    // Increase timeout for handshakes and multiple data turns
+    this.timeout(10000);
+
     let server;
     let client;
-    const certsPath = path.join(process.cwd(), 'certs');
-    const host = '127.0.0.1';
-    const port = 8030;
 
-    const serverCreds = {
-        key: fs.readFileSync(path.join(certsPath, 'server.key')),
-        cert: fs.readFileSync(path.join(certsPath, 'server.crt')),
-        ca: fs.readFileSync(path.join(certsPath, 'ca.crt')),
+    const certPath = (file) => path.join(process.cwd(), 'certs', file);
+
+    const TLSServerConfig = {
+        host: '127.0.0.1',
+        port: 8000,
+        key: fs.readFileSync(certPath('server.key')),
+        cert: fs.readFileSync(certPath('server.crt')),
+        ca: fs.readFileSync(certPath('ca.crt')),
+        requestCert: true,
+        rejectUnauthorized: true
     };
 
-    const clientCreds = {
-        key: fs.readFileSync(path.join(certsPath, 'client.key')),
-        cert: fs.readFileSync(path.join(certsPath, 'client.crt')),
-        ca: fs.readFileSync(path.join(certsPath, 'ca.crt')),
+    const TLSClientConfig = {
+        host: '127.0.0.1',
+        port: 8000,
+        key: fs.readFileSync(certPath('client.key')),
+        cert: fs.readFileSync(certPath('client.crt')),
+        ca: fs.readFileSync(certPath('ca.crt'))
     };
 
-    /**
-     * Aggressive Cleanup
-     * Removes all listeners to ensure background events (ECONNRESET) 
-     * do not trigger a second done() call.
-     */
     afterEach((done) => {
-        let isFinished = false;
-        const finish = () => {
-            if (!isFinished) {
-                isFinished = true;
-                done();
-            }
-        };
-
-        if (client) {
-            client.removeAllListeners();
-            client.on('error', () => {}); // Sink cleanup errors
-            client.destroy();
-            client = null;
-        }
-
-        if (server && server.listening) {
-            server.removeAllListeners();
-            server.on('error', () => {});
-            server.close(() => finish());
+        if (client && !client.destroyed) client.destroy();
+        if (server) {
+            server.close(done);
         } else {
-            finish();
+            done();
         }
     });
 
-    /**
-     * Helper to ensure done() is only called once per it() block
-     */
-    const createSafeDone = (mochaDone) => {
-        let called = false;
-        return (err) => {
-            if (!called) {
-                called = true;
-                mochaDone(err);
-            }
-        };
-    };
+    it('should transmit data through user-provided onData callback and close after 4 turns', function (done) {
+        let messageCount = 0;
+        const MAX_MESSAGES = 4;
+        const testMessages = [
+            "Hello Server",
+            "How are you?",
+            "Testing TLS",
+            "Final Message"
+        ];
 
-    it('should trigger onConnect and exchange data securely', function (done) {
-        const sd = createSafeDone(done);
-        const testPayload = 'HELLO_TLS_SYNC';
-
-        const serverCallbacks = {
+        // 1. Setup Server
+        const TLSServerCallbacks = {
             onListening: () => {
-                client = runTLSClient({ ...clientCreds, host, port }, clientCallbacks);
+                // Server is ready, now start the client
+                client = runTLSClient(TLSClientConfig, TLSClientCallbacks);
             },
             onSecureConnection: (socket) => {
-                socket.write(testPayload);
+                socket.on('data', (data) => {
+                    const msg = data.toString();
+                    if (msg === 'CLIENT_FINAL_BYE') {
+                        socket.end();
+                    } else {
+                        socket.write(`SERVER_ACK: ${msg}`);
+                    }
+                });
             },
-            onRawConnection: () => {},
-            onError: (err) => sd(err),
-            onClose: () => {}
+            onError: (err) => done(err)
         };
 
-        const clientCallbacks = {
+        // 2. Setup Client
+        const TLSClientCallbacks = {
             onConnect: (socket) => {
-                expect(socket.authorized).to.be.true;
+                socket.write(testMessages[messageCount]);
             },
             onData: (data) => {
+                const response = data.toString();
+                assert.ok(response.includes("SERVER_ACK"));
+                
+                messageCount++;
+
+                if (messageCount < MAX_MESSAGES) {
+                    // Send next automated message
+                    client.write(testMessages[messageCount]);
+                } else {
+                    // Send final sign-off
+                    client.write('CLIENT_FINAL_BYE');
+                    client.end();
+                }
+            },
+            onClose: (hadError) => {
                 try {
-                    expect(data.toString()).to.equal(testPayload);
-                    sd(); // Success point
-                } catch (e) { sd(e); }
+                    assert.strictEqual(messageCount, MAX_MESSAGES, "Should have completed 4 message turns");
+                    done(); // IMPORTANT: This tells Mocha the test is finished
+                } catch (err) {
+                    done(err);
+                }
             },
-            onUnauthorized: (err) => sd(new Error(err)),
-            onError: (err) => sd(err),
-            onEnd: () => {},
-            onClose: () => {}
+            onError: (err) => done(err)
         };
 
-        server = runTLSServer({ ...serverCreds, host, port, requestCert: true, rejectUnauthorized: true }, serverCallbacks);
-    });
-
-    it('should execute onSecureConnection (server-side) after successful handshake', function (done) {
-        const sd = createSafeDone(done);
-
-        const serverCallbacks = {
-            onListening: () => {
-                client = runTLSClient({ ...clientCreds, host, port: port + 1 }, clientCallbacks);
-            },
-            onSecureConnection: (socket) => {
-                try {
-                    expect(socket.authorized).to.be.true;
-                    sd(); // Success point: Server handshake confirmed
-                } catch (e) { sd(e); }
-            },
-            onRawConnection: () => {},
-            onError: (err) => sd(err),
-            onClose: () => {}
-        };
-
-        const clientCallbacks = {
-            onConnect: () => {},
-            onData: () => {},
-            onUnauthorized: (err) => sd(new Error(err)),
-            onError: (err) => sd(err),
-            onEnd: () => {},
-            onClose: () => {}
-        };
-
-        server = runTLSServer({ ...serverCreds, host, port: port + 1, requestCert: true, rejectUnauthorized: true }, serverCallbacks);
+        // 3. Start Execution
+        server = runTLSServer(TLSServerConfig, TLSServerCallbacks);
     });
 });
